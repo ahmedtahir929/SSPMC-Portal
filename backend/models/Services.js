@@ -1,5 +1,15 @@
 import mongoose from "mongoose";
 
+const isValidHttpUrl = (value) => {
+  if (!value) return true;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
 const serviceSchema = new mongoose.Schema(
   {
     name: {
@@ -21,6 +31,10 @@ const serviceSchema = new mongoose.Schema(
         return !this.imageUpload;
       },
       trim: true,
+      validate: {
+        validator: isValidHttpUrl,
+        message: "Image URL must be a valid http or https URL.",
+      },
     },
     imageUpload: {
       type: String,
@@ -70,8 +84,10 @@ const serviceSchema = new mongoose.Schema(
   },
 );
 
-// Indexes to speed up category filtering and geographical sorting
-serviceSchema.index({ category: 1 });
+// Compound and query indexes to speed up filtered and sorted listings
+serviceSchema.index({ category: 1, createdAt: -1 });
+serviceSchema.index({ createdBy: 1, createdAt: -1 });
+serviceSchema.index({ createdAt: -1 });
 serviceSchema.index({ name: 1 });
 
 const Service = mongoose.model("Services", serviceSchema);

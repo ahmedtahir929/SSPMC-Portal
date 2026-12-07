@@ -61,23 +61,13 @@ const Profile = () => {
 
         setUserId(currentUserId);
 
-        const profileRes = await api.get(
-          `/api/users/profile/${currentUserId}`,
-        );
-        const userData = profileRes.data;
-        setUser(userData);
+        const [profileRes, servicesRes] = await Promise.all([
+          api.get(`/api/users/profile/${currentUserId}`),
+          api.get('/api/services', { params: { createdBy: currentUserId } }),
+        ]);
 
-        const servicesRes = await api.get(
-          '/api/services',
-        );
-        const allServices = servicesRes.data;
-
-        const filtered = allServices.filter(
-          (item) =>
-            item.createdBy === userData._id ||
-            item.createdBy?._id === userData._id,
-        );
-        setMyServices(filtered);
+        setUser(profileRes.data);
+        setMyServices(servicesRes.data);
       } catch (err) {
         const fallbackMsg =
           err.response?.data?.message ||
@@ -218,7 +208,7 @@ const Profile = () => {
         delete api.defaults.headers.common['Authorization'];
         toast.success('Account successfully deactivated.');
         navigate('/login');
-      } catch (err) {
+      } catch {
         toast.error('Failed to process profile deactivation sequence safely.');
       }
     }

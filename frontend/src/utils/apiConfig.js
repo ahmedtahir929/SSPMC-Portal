@@ -42,7 +42,13 @@ api.interceptors.response.use(
 
 export const getImageUrl = (path) => {
   if (!path) return '';
-  if (path.startsWith('data:') || path.startsWith('http')) return path;
+  if (
+    path.startsWith('data:image/') ||
+    path.startsWith('http://') ||
+    path.startsWith('https://')
+  ) {
+    return path;
+  }
   return `${API_BASE_URL}${path}`;
 };
 

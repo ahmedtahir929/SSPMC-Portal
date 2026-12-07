@@ -1,46 +1,65 @@
 import jwt from "jsonwebtoken";
-import User from '../models/User.js';
-import { uploadBufferToCloudinary } from '../utils/cloudinaryUpload.js';
+import mongoose from "mongoose";
+import User from "../models/User.js";
+import { uploadBufferToCloudinary } from "../utils/cloudinaryUpload.js";
+
+const PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/;
+
+const isValidObjectId = (id) => mongoose.Types.ObjectId.isValid(id);
+
+const sendServerError = (res, message, error) => {
+  const payload = { message };
+  if (process.env.NODE_ENV !== "production" && error?.message) {
+    payload.error = error.message;
+  }
+  return res.status(500).json(payload);
+};
 
 // Handles new user registration and initial validation
 export const createUser = async (req, res) => {
   try {
-    const { firstname, lastname, email, password, role } = req.body;
+    const { firstname, lastname, email, password } = req.body;
 
     if (
-      !firstname?.trim() ||
-      !lastname?.trim() ||
-      !email?.trim() ||
+      typeof firstname !== "string" ||
+      typeof lastname !== "string" ||
+      typeof email !== "string" ||
+      typeof password !== "string" ||
+      !firstname.trim() ||
+      !lastname.trim() ||
+      !email.trim() ||
       !password
     ) {
       return res.status(400).json({ message: "All fields required." });
     }
 
-    // Error handling
-    const existingUser = await User.findOne({ email: email.toLowerCase() });
-    if (existingUser) {
-      return res.status(400).json({ message: "Email already exists." });
-    }
-    // Regular expression enforcing standard secure password parameters
-    const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/;
-    if (!passwordRegex.test(password)) {
+    if (!PASSWORD_REGEX.test(password)) {
       return res.status(400).json({
         message:
           "Password must be at least 8 characters long and contain at least one uppercase letter, one lowercase letter, and one number.",
       });
     }
 
-    const newUser = new User({ firstname, lastname, email, password, role });
-    await newUser.save();
+    const newUser = await User.create({
+      firstname: firstname.trim(),
+      lastname: lastname.trim(),
+      email: email.toLowerCase().trim(),
+      password,
+      role: "user", // Always enforce standard role on public signup
+    });
 
     const { password: _, ...userResponse } = newUser.toObject();
-    res
+    return res
       .status(201)
       .json({ message: "User Created Successfully!", user: userResponse });
   } catch (error) {
-    res
-      .status(500)
-      .json({ message: "Registration failed.", error: error.message });
+    if (error.code === 11000) {
+      return res.status(400).json({ message: "Email already exists." });
+    }
+    if (error.name === "ValidationError") {
+      return res.status(400).json({ message: error.message });
+    }
+    return sendServerError(res, "Registration failed.", error);
   }
 };
 
@@ -49,122 +68,158 @@ export const loginUser = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    // Basic validation
-    if (!email || !password) {
+    if (
+      typeof email !== "string" ||
+      typeof password !== "string" ||
+      !email.trim() ||
+      !password
+    ) {
       return res
         .status(400)
         .json({ message: "Email and password are required." });
     }
 
-    // Find user and check if account is active
+    // Find user and explicitly include password hash for verification
     const user = await User.findOne({
-      email: email.toLowerCase(),
+      email: email.toLowerCase().trim(),
       isDeleted: false,
-    });
+    }).select("+password");
+
     if (!user) {
       return res.status(401).json({ message: "Invalid email or password." });
     }
 
-    // Verify password using the schema method
     const isMatch = await user.comparePassword(password);
     if (!isMatch) {
       return res.status(401).json({ message: "Invalid email or password." });
     }
 
-    // Generate JWT
     const token = jwt.sign(
       { id: user._id, role: user.role },
       process.env.JWT_SECRET,
       { expiresIn: "1h" },
     );
 
-    // Respond with token and non-sensitive user data
     const { password: _, ...userResponse } = user.toObject();
-    res.status(200).json({
+    return res.status(200).json({
       message: "Login successful.",
       token,
       user: userResponse,
     });
   } catch (error) {
-    res.status(500).json({ message: "Login failed.", error: error.message });
+    return sendServerError(res, "Login failed.", error);
   }
 };
 
 // Fetches all users who are not soft-deleted
 export const getUsers = async (req, res) => {
   try {
-    const users = await User.find({ isDeleted: false }).select("-password");
-    res.status(200).json(users);
+    let query = User.find({ isDeleted: false })
+      .select("-password")
+      .sort({ createdAt: -1 });
+
+    if (req.query.page !== undefined || req.query.limit !== undefined) {
+      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+      query = query.skip((page - 1) * limit).limit(limit);
+    }
+
+    const users = await query.lean();
+    return res.status(200).json(users);
   } catch (error) {
-    res.status(500).json({ message: "Fetch failed.", error: error.message });
+    return sendServerError(res, "Fetch failed.", error);
   }
 };
 
 // Fetches a specific active user by their ID
 export const getUserById = async (req, res) => {
   try {
+    const { id } = req.params;
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid user ID format." });
+    }
+
+    if (req.user.role !== "admin" && req.user.id !== id) {
+      return res
+        .status(403)
+        .json({ message: "Unauthorized to access this profile." });
+    }
+
     const user = await User.findOne({
-      _id: req.params.id,
+      _id: id,
       isDeleted: false,
-    }).select("-password");
+    })
+      .select("-password")
+      .lean();
+
     if (!user) return res.status(404).json({ message: "User not found." });
 
-    res.status(200).json(user);
+    return res.status(200).json(user);
   } catch (error) {
-    res.status(500).json({ message: "Fetch failed.", error: error.message });
+    return sendServerError(res, "Fetch failed.", error);
   }
 };
 
-// Updates user profile information while checking email uniqueness
+// Updates user profile information while checking email uniqueness atomically
 export const updateUserDetails = async (req, res) => {
   try {
     const { firstname, lastname, email } = req.body;
     const targetUserId = req.params.id;
-    
-    // Protect against ID spoofing: Check the requester (req.user)
-    if (req.user.role !== "admin" && req.user.id !== targetUserId) {
-      return res.status(403).json({ message: "Unauthorized to modify this profile." });
+
+    if (!isValidObjectId(targetUserId)) {
+      return res.status(400).json({ message: "Invalid user ID format." });
     }
 
-    // Fetch the current user record to verify existence and compare email states
-    const currentUser = await User.findById(targetUserId);
-    if (!currentUser) {
+    // Protect against ID spoofing
+    if (req.user.role !== "admin" && req.user.id !== targetUserId) {
+      return res
+        .status(403)
+        .json({ message: "Unauthorized to modify this profile." });
+    }
+
+    const updateData = {};
+    if (typeof firstname === "string" && firstname.trim()) {
+      updateData.firstname = firstname.trim();
+    }
+    if (typeof lastname === "string" && lastname.trim()) {
+      updateData.lastname = lastname.trim();
+    }
+    if (typeof email === "string" && email.trim()) {
+      updateData.email = email.toLowerCase().trim();
+    }
+
+    if (Object.keys(updateData).length === 0) {
+      return res
+        .status(400)
+        .json({ message: "No valid profile fields provided to update." });
+    }
+
+    const updatedUser = await User.findOneAndUpdate(
+      { _id: targetUserId, isDeleted: false },
+      { $set: updateData },
+      { new: true, runValidators: true },
+    )
+      .select("-password")
+      .lean();
+
+    if (!updatedUser) {
       return res.status(404).json({ message: "User not found." });
     }
 
-    // Handle Email Uniqueness Validation cleanly before modifying records
-    const updateData = {};
-    
-    if (email && email.toLowerCase() !== currentUser.email) {
-      const emailTaken = await User.findOne({ email: email.toLowerCase() });
-      if (emailTaken) {
-        return res.status(400).json({ message: "This email address is already registered." });
-      }
-      updateData.email = email.toLowerCase();
-    }
-
-    // Hydrate the update object fields only if values were provided
-    if (firstname) updateData.firstname = firstname;
-    if (lastname) updateData.lastname = lastname;
-
-    // Fire a single database save operation returning the brand new payload changes
-    const updatedUser = await User.findByIdAndUpdate(
-      targetUserId,
-      { $set: updateData },
-      { new: true, runValidators: true } // { new: true } guarantees the updated data is returned back instantly
-    );
-
-    // Strip out the password fields safely from the document conversion object
-    const userObject = updatedUser.toObject();
-    const { password, ...updatedResponse } = userObject;
-
-    res.status(200).json({ 
-      message: "Profile updated successfully.", 
-      user: updatedResponse 
+    return res.status(200).json({
+      message: "Profile updated successfully.",
+      user: updatedUser,
     });
-
   } catch (error) {
-    res.status(500).json({ message: "Update failed.", error: error.message });
+    if (error.code === 11000) {
+      return res
+        .status(400)
+        .json({ message: "This email address is already registered." });
+    }
+    if (error.name === "ValidationError") {
+      return res.status(400).json({ message: error.message });
+    }
+    return sendServerError(res, "Update failed.", error);
   }
 };
 
@@ -174,32 +229,53 @@ export const updatePassword = async (req, res) => {
     const { currentPassword, newPassword } = req.body;
     const { id } = req.params;
 
-    if (!currentPassword || !newPassword) {
-      return res.status(400).json({ message: "Both current and new passwords are required." });
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid user ID format." });
+    }
+
+    if (
+      typeof currentPassword !== "string" ||
+      typeof newPassword !== "string" ||
+      !currentPassword ||
+      !newPassword
+    ) {
+      return res
+        .status(400)
+        .json({ message: "Both current and new passwords are required." });
     }
 
     // Protect against ID spoofing
     if (req.user.role !== "admin" && req.user.id !== id) {
-      return res.status(403).json({ message: "Unauthorized to modify this profile." });
+      return res
+        .status(403)
+        .json({ message: "Unauthorized to modify this profile." });
     }
 
-    const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/;
-    if (!passwordRegex.test(newPassword)) {
+    if (!PASSWORD_REGEX.test(newPassword)) {
       return res.status(400).json({
-        message: "Password must be at least 8 characters long and contain at least one uppercase letter, one lowercase letter, and one number.",
+        message:
+          "Password must be at least 8 characters long and contain at least one uppercase letter, one lowercase letter, and one number.",
       });
     }
 
-    const user = await User.findOne({ _id: id, isDeleted: false });
+    const user = await User.findOne({ _id: id, isDeleted: false }).select(
+      "+password",
+    );
     if (!user) return res.status(404).json({ message: "User not found." });
 
     await user.updateUserPassword(currentPassword, newPassword);
-    res.status(200).json({ message: "Password updated successfully." });
+    return res.status(200).json({ message: "Password updated successfully." });
   } catch (error) {
     if (error.message === "Current password matches incorrectly.") {
       return res.status(401).json({ message: "Incorrect current password." });
     }
-    res.status(500).json({ message: "Password update failed.", error: error.message });
+    if (
+      error.message ===
+      "Password login is not enabled for this Google-authenticated account."
+    ) {
+      return res.status(400).json({ message: error.message });
+    }
+    return sendServerError(res, "Password update failed.", error);
   }
 };
 
@@ -209,51 +285,77 @@ export const updateAvatar = async (req, res) => {
       return res.status(400).json({ message: "No image file provided." });
     }
 
-    if (!req.user || !req.user.id) {
-      return res.status(401).json({ message: "Unauthorized. Session payload missing." });
+    const targetUserId = req.params.id || req.user.id;
+    if (!isValidObjectId(targetUserId)) {
+      return res.status(400).json({ message: "Invalid user ID format." });
     }
 
-    const userId = req.user.id;
-    const user = await User.findById(userId);
-    if (!user) {
-      return res.status(404).json({ message: "User account profile not found." });
+    if (req.user.role !== "admin" && req.user.id !== targetUserId) {
+      return res
+        .status(403)
+        .json({ message: "Unauthorized to modify this profile." });
     }
 
-    const uploadResult = await uploadBufferToCloudinary(req.file.buffer, 'sspmc/avatars');
+    const exists = await User.exists({ _id: targetUserId, isDeleted: false });
+    if (!exists) {
+      return res
+        .status(404)
+        .json({ message: "User account profile not found." });
+    }
 
-    user.profilePic = uploadResult.secure_url;
-    await user.save();
+    const uploadResult = await uploadBufferToCloudinary(
+      req.file.buffer,
+      "sspmc/avatars",
+    );
 
-    res.status(200).json({
+    const updatedUser = await User.findByIdAndUpdate(
+      targetUserId,
+      { $set: { profilePic: uploadResult.secure_url } },
+      { new: true, select: "profilePic" },
+    ).lean();
+
+    return res.status(200).json({
       message: "Avatar processed and uploaded successfully!",
-      profilePic: uploadResult.secure_url,
+      profilePic: updatedUser.profilePic,
     });
   } catch (error) {
     console.error("Critical Profile Picture Sync Crash:", error);
-    res.status(500).json({
-      message: "Server exception handling image attachment update.",
-      error: error.message,
-    });
+    return sendServerError(
+      res,
+      "Server exception handling image attachment update.",
+      error,
+    );
   }
 };
 
-// Performs a soft delete by flipping the isDeleted flag
+// Performs a soft delete by flipping the isDeleted flag atomically
 export const deleteUser = async (req, res) => {
   try {
     const { id } = req.params;
 
-    // Protect against ID spoofing
-    if (req.user.role !== "admin" && req.user.id !== id) {
-      return res.status(403).json({ message: "Unauthorized to modify this profile." });
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid user ID format." });
     }
 
-    const user = await User.findOne({ _id: id, isDeleted: false });
-    if (!user) return res.status(404).json({ message: "User not found." });
+    // Protect against ID spoofing
+    if (req.user.role !== "admin" && req.user.id !== id) {
+      return res
+        .status(403)
+        .json({ message: "Unauthorized to modify this profile." });
+    }
 
-    user.isDeleted = true;
-    await user.save();
-    res.status(200).json({ message: "Account deactivated." });
+    const deletedUser = await User.findOneAndUpdate(
+      { _id: id, isDeleted: false },
+      { $set: { isDeleted: true } },
+      { new: true },
+    ).lean();
+
+    if (!deletedUser) {
+      return res.status(404).json({ message: "User not found." });
+    }
+
+    return res.status(200).json({ message: "Account deactivated." });
   } catch (error) {
-    res.status(500).json({ message: "Deletion failed.", error: error.message });
+    return sendServerError(res, "Deletion failed.", error);
   }
 };

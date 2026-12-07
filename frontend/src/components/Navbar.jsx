@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useTheme } from '../ContextAPIs/ThemeContext';
 import { FiSun, FiMoon, FiMenu, FiX } from 'react-icons/fi';
@@ -11,29 +11,33 @@ const Navbar = () => {
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const [profile, setProfile] = useState(null);
+  const fetchedUserIdRef = useRef(null);
   
   const token = localStorage.getItem('token');
   const hasToken = !!token;
 
-  // Re-verify configuration profile settings whenever routes pivot or token shifts
+  // Re-verify configuration profile settings when token shifts, avoiding redundant fetches per route
   useEffect(() => {
     const fetchNavbarProfile = async () => {
       if (!hasToken) {
         setProfile(null);
+        fetchedUserIdRef.current = null;
         return;
       }
       try {
         const decoded = jwtDecode(token);
         const userId = decoded.id || decoded._id;
 
-        if (!userId) return;
+        if (!userId || fetchedUserIdRef.current === userId) return;
 
         const response = await api.get(`/api/users/profile/${userId}`);
+        fetchedUserIdRef.current = userId;
         setProfile(response.data);
       } catch (err) {
         console.error("Navbar identity extraction fault:", err);
         if (err.response?.status === 401 || err.response?.status === 403) {
           localStorage.removeItem('token');
+          fetchedUserIdRef.current = null;
           setProfile(null);
         }
       }

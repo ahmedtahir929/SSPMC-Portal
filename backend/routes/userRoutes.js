@@ -14,15 +14,17 @@ import {
   loginUser,
   updatePassword,
   updateUserDetails,
-  updateAvatar
+  updateAvatar,
 } from "../controllers/userController.js";
 
 const userRouter = express.Router();
-const FRONTEND_URL = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
+
+const getFrontendUrl = () =>
+  (process.env.FRONTEND_URL || "http://localhost:5173").replace(/\/$/, "");
 
 // post endpoints
 userRouter.post("/signup", createUser);
-userRouter.post("/login", authenticate, loginUser);
+userRouter.post("/login", loginUser);
 
 // get endpoints
 // Route to kick off the Google login process
@@ -38,7 +40,7 @@ userRouter.get(
 userRouter.get(
   "/auth/google/callback",
   passport.authenticate("google", {
-    failureRedirect: `${FRONTEND_URL}/login`,
+    failureRedirect: `${getFrontendUrl()}/login`,
     session: false,
   }),
   (req, res) => {
@@ -50,11 +52,17 @@ userRouter.get(
     );
 
     // Redirect the user back to the frontend dashboard, appending the JWT token to the URL string
-    res.redirect(`${FRONTEND_URL}/oauth-success?token=${token}`);
+    res.redirect(`${getFrontendUrl()}/oauth-success?token=${token}`);
   },
 );
+
 userRouter.get("/user-list", authenticate, authorize("admin"), getUsers);
-userRouter.get("/profile/:id", authenticate, getUserById);
+userRouter.get(
+  "/profile/:id",
+  authenticate,
+  authorize("user", "admin"),
+  getUserById,
+);
 
 // put endpoints
 userRouter.put(
@@ -78,6 +86,7 @@ userRouter.put(
 userRouter.put(
   "/profile/avatar/:id",
   authenticate,
+  authorize("user", "admin"),
   upload.single("profilePic"),
   updateAvatar,
 );
